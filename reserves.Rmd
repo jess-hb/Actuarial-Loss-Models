@@ -1,0 +1,128 @@
+---
+title: "Valuación de reservas — Autos personales"
+author: "Equipo de Modelos de Pérdida"
+date: "2026-11-26"
+output:
+  html_document:
+    toc: true
+    number_sections: true
+  word_document:
+    toc: true
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=TRUE, warning=FALSE, message=FALSE, fig.width=8, fig.height=5)
+if (!requireNamespace("ChainLadder", quietly=TRUE)) stop("Instala ChainLadder con install.packages('ChainLadder') antes de ejecutar.")
+library(ChainLadder)
+fmt <- function(x) formatC(x, format="f", digits=2, big.mark=",")
+```
+
+# Objetivo y selección del triángulo
+
+Estimar los pagos futuros de siniestros ocurridos del ramo de autos personales por el método Mack Chain Ladder. Se conserva el conjunto `auto` del archivo original, que contiene tres matrices de autos. La documentación de ChainLadder distingue este conjunto de `MW2008`, que es un triángulo de 9 por 9. La rúbrica menciona ambos criterios; se utiliza autos personales pagados por ser el ramo solicitado y para mantener la consistencia con el trabajo original. Debe confirmarse con el profesor si se requiere sustituirlo por MW2008.
+
+```{r seleccion}
+data("auto", package="ChainLadder")
+print(names(auto))
+tri_auto <- as.triangle(auto$PersonalAutoPaid)
+stopifnot(inherits(tri_auto,"triangle"), nrow(tri_auto)==ncol(tri_auto))
+knitr::kable(as.matrix(tri_auto), caption="Triángulo acumulado observado", digits=2)
+```
+
+# Desarrollo acumulado por año de ocurrencia
+
+```{r desarrollo}
+plot(tri_auto, main="Desarrollo acumulado - Autos personales", xlab="Periodo de desarrollo", ylab="Siniestros acumulados")
+```
+
+Las curvas permiten comparar el ritmo de pago por año de origen. Los años recientes tienen menos observaciones y requieren mayor proyección.
+
+# Triángulo incremental
+
+```{r incremental}
+tri_incremental <- cum2incr(tri_auto)
+knitr::kable(as.matrix(tri_incremental), caption="Pagos incrementales por origen y desarrollo", digits=2)
+```
+
+El primer desarrollo coincide con el acumulado inicial; en los siguientes se obtiene la diferencia entre dos acumulados consecutivos. Los valores faltantes corresponden a desarrollos todavía no observados.
+
+# Factores de desarrollo y ultimate
+
+El factor ponderado por volumen es $f_j=\sum_i C_{i,j+1}/\sum_i C_{i,j}$, usando solamente pares observados. El factor a ultimate es el producto de los factores restantes.
+
+```{r factores}
+modelo_cl <- chainladder(tri_auto)
+factores_ata <- as.numeric(coef(modelo_cl))
+factores_ultimate <- c(rev(cumprod(rev(factores_ata))),1)
+knitr::kable(data.frame(Desarrollo=seq_len(ncol(tri_auto)), Factor_ATA=c(factores_ata,NA_real_), Factor_ultimate=factores_ultimate), digits=6, caption="Factores de desarrollo y a ultimate")
+plot(seq_along(factores_ata), factores_ata, type="b", pch=19, xlab="Desarrollo", ylab="Factor", main="Factores de desarrollo")
+abline(h=1,lty=2,col="gray")
+```
+
+Los factores próximos a uno indican que el crecimiento esperado de los pagos acumulados es pequeño en desarrollos maduros.
+
+# Factores individuales por origen y desarrollo
+
+```{r ata}
+factores_individuales <- ata(tri_auto)
+print(factores_individuales, digits=4)
+```
+
+Se comparan los cocientes observados entre periodos para identificar variaciones entre años de origen. Los factores individuales no son equivalentes al factor ponderado de Chain Ladder.
+
+# Estimación Mack Chain Ladder
+
+```{r mack}
+mack <- MackChainLadder(tri_auto, est.sigma="Mack")
+resumen_mack <- summary(mack)
+print(resumen_mack)
+```
+
+Mack estima el ultimate y el error de predicción bajo supuestos de independencia entre años de origen y una estructura condicional de media y varianza. El cálculo no exige especificar una distribución paramétrica completa de los pagos.
+
+# Resumen de reservas
+
+```{r resumen}
+tabla_reservas <- resumen_mack$ByOrigin
+tabla_totales <- resumen_mack$Totals
+knitr::kable(tabla_reservas, digits=2, caption="Reserva y error por año de ocurrencia")
+knitr::kable(tabla_totales, digits=2, caption="Resumen total Mack")
+reserva_total <- sum(tabla_reservas[,"IBNR"], na.rm=TRUE)
+ultimo_total <- sum(tabla_reservas[,"Ultimate"], na.rm=TRUE)
+observado_total <- sum(tabla_reservas[,"Latest"], na.rm=TRUE)
+error_total <- as.numeric(mack$Total.Mack.S.E)
+cv_total <- error_total/reserva_total
+concentracion <- sum(tail(tabla_reservas[,"IBNR"],2),na.rm=TRUE)/reserva_total
+stopifnot(isTRUE(all.equal(ultimo_total-observado_total,reserva_total,tolerance=1e-7)))
+knitr::kable(data.frame(Indicador=c("Acumulado observado","Ultimate","Reserva","Error estándar Mack","CV (%)","Concentración dos últimos orígenes (%)"), Valor=c(observado_total,ultimo_total,reserva_total,error_total,100*cv_total,100*concentracion)),digits=2)
+barplot(tabla_reservas[,"IBNR"], names.arg=rownames(tabla_reservas), col="steelblue", xlab="Año de origen", ylab="Reserva", main="Reserva por año de ocurrencia")
+plot(mack)
+```
+
+# Triángulo completo
+
+```{r completo}
+knitr::kable(as.matrix(mack$FullTriangle),digits=2,caption="Triángulo completo: observado y proyectado")
+proyectado <- as.matrix(mack$FullTriangle)
+proyectado[!is.na(tri_auto)] <- NA
+knitr::kable(proyectado,digits=2,caption="Celdas proyectadas exclusivamente")
+```
+
+# Interpretación y conclusión
+
+El acumulado observado asciende a **`r fmt(observado_total)`** unidades monetarias y el ultimate estimado a **`r fmt(ultimo_total)`**. La diferencia corresponde a una reserva de **`r fmt(reserva_total)`**. El error estándar de Mack es **`r fmt(error_total)`**, equivalente a **`r fmt(100*cv_total)`%** de la reserva. Los dos últimos años de origen concentran **`r fmt(100*concentracion)`%** del total.
+
+El error estándar cuantifica incertidumbre de predicción y no constituye por sí mismo una reserva adicional. Los importes del triángulo de pagos representan pagos futuros de siniestros ocurridos; sin información de siniestros reportados no puede aislarse el IBNR puro de los pendientes ya reportados (RBNS). Las unidades monetarias se mantienen como en la fuente, sin convertirlas a pesos ni agregarlas a la prima de tarifa.
+
+Como control, el archivo original reporta una reserva de 624,246.82, ultimate de 3,914,785.82, acumulado de 3,290,539.00 y error estándar de 30,358.21. Las cifras anteriores se generan dinámicamente al ejecutar este documento y deben compararse con dichos resultados.
+
+# Fuentes y reproducibilidad
+
+- Rúbrica del Proyecto Final 1, Modelos de Pérdida, sección V.
+- Proyecto Final - Reservas .Rmd, versión original del equipo.
+- Documentación de ChainLadder: https://cran.r-project.org/web/packages/ChainLadder/refman/ChainLadder.html
+
+```{r reproducibilidad}
+sessionInfo()
+```
